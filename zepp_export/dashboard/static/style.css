@@ -678,15 +678,30 @@ main {
 
 .phase-summary-row {
     display: grid;
-    grid-template-columns: minmax(66px, 1fr) 38px 52px;
+    grid-template-columns: minmax(54px, 1fr) 32px repeat(3, 38px);
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     min-height: 38px;
     border-bottom: 1px solid rgba(42, 45, 58, 0.65);
     font-size: 0.78rem;
 }
 
-.phase-summary-row:last-child {
+.phase-summary-header {
+    min-height: 24px;
+    border-bottom: 0;
+    color: var(--text-muted);
+    font-size: 0.64rem;
+}
+
+.phase-summary-note {
+    grid-column: 1 / -1;
+    margin: 10px 0 0;
+    color: var(--text-muted);
+    font-size: 0.68rem;
+    line-height: 1.4;
+}
+
+.phase-summary-row:last-of-type {
     border-bottom: 0;
 }
 

@@ -3,6 +3,7 @@
  */
 
 const MONTHLY_STRESS_DAYS = 30;
+const MONTHLY_PHASE_TREND_HISTORY_DAYS = 36;
 let monthlyStressChart = null;
 let monthlyStressZoneChart = null;
 
@@ -27,6 +28,8 @@ const monthlyBinSizeLabel = document.getElementById('monthly-stress-bin-label');
 let monthlyStressBinHours = 2;
 let monthlyStressDates = null;
 let monthlyStressDailyData = null;
+let monthlyStressTrendDates = null;
+let monthlyStressTrendDailyData = null;
 let monthlySleepScores = new Map();
 let monthlySleepScoreError = null;
 let monthlyCalendars = [];
@@ -213,12 +216,12 @@ function createMonthlyStressPoints(dates, dailyData, binHours) {
     };
 }
 
-function createMonthlyStressDates() {
+function createMonthlyStressDates(dayCount = MONTHLY_STRESS_DAYS) {
     const lastDate = new Date();
     lastDate.setHours(0, 0, 0, 0);
     const dates = [];
 
-    for (let offset = MONTHLY_STRESS_DAYS - 1; offset >= 0; offset -= 1) {
+    for (let offset = dayCount - 1; offset >= 0; offset -= 1) {
         const date = new Date(lastDate);
         date.setDate(date.getDate() - offset);
         dates.push(formatDate(date));
@@ -228,17 +231,18 @@ function createMonthlyStressDates() {
 }
 
 async function loadMonthlyStress() {
-    const dates = createMonthlyStressDates();
+    const trendDates = createMonthlyStressDates(MONTHLY_PHASE_TREND_HISTORY_DAYS);
+    const trendRefreshDates = new Set(trendDates.slice(-2));
+    const dates = trendDates.slice(-MONTHLY_STRESS_DAYS);
     const sleepDates = dates.slice(1);
-    const refreshDates = new Set(dates.slice(-2));
     monthlyStressSummary.textContent = 'Loading stress readings and sleep scores…';
     showLoading();
 
     try {
-        const [dailyData, sleepResults] = await Promise.all([
+        const [trendDailyData, sleepResults] = await Promise.all([
             Promise.all(
-                dates.map(date => fetchJSON(
-                    `${API}/api/stress/${date}${refreshDates.has(date) ? '?refresh=1' : ''}`
+                trendDates.map(date => fetchJSON(
+                    `${API}/api/stress/${date}${trendRefreshDates.has(date) ? '?refresh=1' : ''}`
                 ))
             ),
             Promise.all(sleepDates.map(async date => {
@@ -274,7 +278,9 @@ async function loadMonthlyStress() {
                     : String(firstSleepError)}`
             : null;
         monthlyStressDates = dates;
-        monthlyStressDailyData = dailyData;
+        monthlyStressDailyData = trendDailyData.slice(-MONTHLY_STRESS_DAYS);
+        monthlyStressTrendDates = trendDates;
+        monthlyStressTrendDailyData = trendDailyData;
         renderMonthlyStressData();
     } finally {
         hideLoading();
@@ -283,6 +289,8 @@ async function loadMonthlyStress() {
 
 async function loadMonthlyDashboard() {
     monthlyStressDates = null;
+    monthlyStressTrendDates = null;
+    monthlyStressTrendDailyData = null;
     monthlyCalendarEvents = [];
     monthlyCalendarStatus.textContent = 'Checking saved calendar selection…';
 
@@ -429,7 +437,11 @@ async function loadMonthlyCalendarEvents() {
         monthlyStressDates,
         monthlyStressDailyData,
         monthlySleepScores,
-        monthlyCalendarEvents
+        monthlyCalendarEvents,
+        {
+            dates: monthlyStressTrendDates,
+            dailyData: monthlyStressTrendDailyData,
+        }
     );
 }
 
@@ -1189,7 +1201,13 @@ function renderCalendarFlags(heatmap, dates, events) {
     });
 }
 
-function renderMonthlyPhaseHeatmap(dates, dailyData, sleepScores, events = []) {
+function renderMonthlyPhaseHeatmap(
+    dates,
+    dailyData,
+    sleepScores,
+    events = [],
+    trendHistory = { dates, dailyData }
+) {
     const heatmap = document.getElementById('monthly-phase-heatmap');
     const summary = document.getElementById('monthly-phase-summary');
     const phaseSeries = new Map();
@@ -1287,6 +1305,19 @@ function renderMonthlyPhaseHeatmap(dates, dailyData, sleepScores, events = []) {
     });
 
     const completeDayIndexes = getCompleteDayIndexes(phaseSeries, dates);
+    const trendPhaseSeries = new Map();
+    MONTHLY_PHASES.forEach(phase => {
+        trendPhaseSeries.set(
+            phase.key,
+            trendHistory.dates.map((date, index) =>
+                collectPhaseValues(
+                    trendHistory.dailyData[index],
+                    trendHistory.dailyData[index + 1],
+                    phase
+                )
+            )
+        );
+    });
     ['sleep', 'meditation', 'morning', 'afternoon', 'evening'].forEach(phaseKey => {
         const values = phaseSeries.get(phaseKey);
         const cells = phaseCells.get(phaseKey);
@@ -1304,6 +1335,22 @@ function renderMonthlyPhaseHeatmap(dates, dailyData, sleepScores, events = []) {
 
     const recentStart = Math.max(0, dates.length - 7);
     const previousStart = Math.max(0, dates.length - 14);
+    const trendColumns = [
+        { label: '7days', className: 'phase-summary-trend-7days' },
+        { label: '14days', days: 14, className: 'phase-summary-trend-14days' },
+        { label: '28days', days: 28, className: 'phase-summary-trend-28days' },
+    ];
+
+    const headerRow = document.createElement('div');
+    headerRow.className = 'phase-summary-row phase-summary-header';
+    headerRow.setAttribute('aria-hidden', 'true');
+    headerRow.innerHTML = `
+        <span></span>
+        <span class="phase-summary-average" title="Average stress over the latest 7 days">Avg</span>
+        ${trendColumns.map(column => `<span class="phase-summary-trend">${column.label}</span>`).join('')}
+    `;
+    summary.appendChild(headerRow);
+
     MONTHLY_PHASES.forEach(phase => {
         const rowValues = phaseSeries.get(phase.key);
         const recentValues = completeDayIndexes
@@ -1314,6 +1361,15 @@ function renderMonthlyPhaseHeatmap(dates, dailyData, sleepScores, events = []) {
             .map(index => rowValues[index]);
         const recentAverage = averagePhaseValues(recentValues);
         const previousAverage = averagePhaseValues(previousValues);
+        const trendValues = trendPhaseSeries.get(phase.key);
+        const completeTrendDayIndexes = trendValues
+            .map((value, index) => value === null ? null : index)
+            .filter(index => index !== null);
+        const recentTrendDayIndexes = completeTrendDayIndexes.slice(-7);
+        const firstRecentTrendIndex = recentTrendDayIndexes[0];
+        const latestCompleteAverage = recentTrendDayIndexes.length === 7
+            ? averagePhaseValues(recentTrendDayIndexes.map(index => trendValues[index]))
+            : null;
 
         const summaryRow = document.createElement('div');
         summaryRow.className = 'phase-summary-row';
@@ -1325,27 +1381,58 @@ function renderMonthlyPhaseHeatmap(dates, dailyData, sleepScores, events = []) {
             }</strong>
         `;
 
-        const trend = document.createElement('span');
-        trend.className = 'phase-summary-trend';
+        const trends = trendColumns.slice(1).map(column => {
+            const trend = document.createElement('span');
+            trend.className = `phase-summary-trend ${column.className}`;
+            const referenceStart = Math.max(0, firstRecentTrendIndex - column.days);
+            const referenceIndexes = completeTrendDayIndexes.filter(index =>
+                index >= referenceStart && index < firstRecentTrendIndex
+            );
+            const previousAverage = averagePhaseValues(
+                referenceIndexes.map(index => trendValues[index])
+            );
+
+            if (latestCompleteAverage !== null && previousAverage !== null) {
+                const delta = Math.round(latestCompleteAverage - previousAverage);
+                trend.textContent = delta === 0 ? '0' : `${delta > 0 ? '+' : ''}${delta}`;
+                trend.title =
+                    `Change versus the latest 7 complete daily averages and the ` +
+                    `preceding ${column.days} days`;
+                trend.classList.add(delta < 0 ? 'improved' : delta > 0 ? 'worsened' : 'neutral');
+            } else {
+                trend.textContent = '—';
+                trend.classList.add('neutral');
+            }
+            return trend;
+        });
+
+        const legacyTrend = document.createElement('span');
+        legacyTrend.className = 'phase-summary-trend phase-summary-trend-7days';
         if (recentAverage !== null && previousAverage !== null) {
             const delta = Math.round(recentAverage - previousAverage);
-            trend.textContent = delta === 0 ? '0' : `${delta > 0 ? '+' : ''}${delta}`;
-            trend.title = 'Change versus the previous 7-day window, using complete days only';
-            trend.classList.add(delta < 0 ? 'improved' : delta > 0 ? 'worsened' : 'neutral');
+            legacyTrend.textContent = delta === 0 ? '0' : `${delta > 0 ? '+' : ''}${delta}`;
+            legacyTrend.title = 'Change versus the previous 7-day window, using complete days only';
+            legacyTrend.classList.add(delta < 0 ? 'improved' : delta > 0 ? 'worsened' : 'neutral');
         } else {
-            trend.textContent = '—';
-            trend.className = 'phase-summary-trend neutral';
+            legacyTrend.textContent = '—';
+            legacyTrend.classList.add('neutral');
         }
 
-        summaryRow.appendChild(trend);
+        summaryRow.appendChild(legacyTrend);
+        trends.forEach(trend => summaryRow.appendChild(trend));
         summaryRow.dataset.summary = 'true';
         summary.appendChild(summaryRow);
     });
 
     const title = document.createElement('p');
     title.className = 'phase-summary-title';
-    title.textContent = '7-day average · trend (complete days)';
+    title.textContent = 'Phase average · change by period (complete days)';
     summary.prepend(title);
+    const note = document.createElement('p');
+    note.className = 'phase-summary-note';
+    note.textContent =
+        '7days: latest 7 days vs previous 7. 14/28days: latest 7 complete averages per phase vs the average of the preceding 14/28 days (complete days only).';
+    summary.appendChild(note);
     renderMonthlyPhaseInsights(dates, phaseSeries, events);
 }
 
