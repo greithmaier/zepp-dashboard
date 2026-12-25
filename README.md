@@ -205,6 +205,7 @@ If you test with a different device, please open an issue to confirm compatibili
 ```bash
 pip install pytest
 pytest tests/
+node --test tests/test_monthly_stress_phases.js
 ```
 
 ## Local Dashboard
@@ -216,7 +217,7 @@ Run `python -m zepp_export serve` to launch a local web dashboard at `http://loc
 - **Sleep Architecture**: Stacked bar showing light/deep/REM/awake duration
 - **Stress Timeline**: 5-minute intervals with colored zones (relaxed/normal/medium/high)
 - **Training Load Chart**: ATL (fatigue) vs CTL (fitness) over time with TSB balance -- the "free TrainingPeaks" feature
-- **Monthly Stress View**: 30-day stress overview averaged into 2-hour intervals, accessible from the header
+- **Monthly Stress View**: 30-day stress overview averaged into 2-hour intervals, accessible from the header. The daily phase heatmap adjusts sleep, evening, and morning meditation boundaries when recorded sleep starts or wake times differ by more than 30 minutes.
 - **Calendar Flags**: Optional selected iCloud Calendar events displayed above the daily stress-phase heatmap
 
 Data is cached in `zepp_export/data/` as dated JSON files and shared with the monthly sync script. Opening a day in the dashboard refreshes every daily metric from Zepp and replaces that day's cached data, including partial or empty results. The monthly stress view reads the same cached stress files, so it reflects the latest refreshed data.

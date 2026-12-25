@@ -31,6 +31,8 @@ let monthlyStressDailyData = null;
 let monthlyStressTrendDates = null;
 let monthlyStressTrendDailyData = null;
 let monthlySleepScores = new Map();
+let monthlySleepPeriods = new Map();
+let monthlyWakePeriods = new Map();
 let monthlySleepScoreError = null;
 let monthlyCalendars = [];
 let monthlySelectedCalendarIds = [];
@@ -126,30 +128,6 @@ function formatClockHour(hours) {
     return `${String(hour).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
 }
 
-function stressReadingHour(time) {
-    if (typeof time === 'number') {
-        const date = new Date(time);
-        if (Number.isNaN(date.getTime())) return null;
-        return date.getHours() + date.getMinutes() / 60;
-    }
-
-    if (typeof time === 'string') {
-        const clockTime = time.match(/^(\d{1,2}):(\d{2})/);
-        if (clockTime) {
-            const hour = Number(clockTime[1]);
-            const minutes = Number(clockTime[2]);
-            if (hour < 24 && minutes < 60) return hour + minutes / 60;
-            return null;
-        }
-
-        const date = new Date(time);
-        if (Number.isNaN(date.getTime())) return null;
-        return date.getHours() + date.getMinutes() / 60;
-    }
-
-    return null;
-}
-
 function createMonthlyStressPoints(dates, dailyData, binHours) {
     const points = [];
     let totalStress = 0;
@@ -168,7 +146,7 @@ function createMonthlyStressPoints(dates, dailyData, binHours) {
                 if (!record || !Array.isArray(record.readings)) return;
                 record.readings.forEach(reading => {
                     if (reading.value === null || reading.value === undefined) return;
-                    const hour = stressReadingHour(reading.time);
+                    const hour = MonthlyStressPhases.stressReadingHour(reading.time);
                     const value = Number(reading.value);
                     if (hour === null || hour < 0 || hour >= 24 ||
                         !Number.isFinite(value) || value < 0 || value > 100) {
@@ -254,6 +232,8 @@ async function loadMonthlyStress() {
             })),
         ]);
         monthlySleepScores = new Map();
+        monthlySleepPeriods = new Map();
+        monthlyWakePeriods = new Map();
         const failedSleepResults = [];
         sleepResults.forEach(result => {
             if (result.error) {
@@ -262,10 +242,17 @@ async function loadMonthlyStress() {
             }
 
             const sleep = result.sleep;
+            const phaseDate = MonthlyStressPhases.getSleepPhaseDate(sleep);
+            if (phaseDate && typeof sleep.start === 'string' && typeof sleep.end === 'string') {
+                monthlySleepPeriods.set(phaseDate, sleep);
+            }
+            const wakeDate = MonthlyStressPhases.getWakePhaseDate(sleep);
+            if (wakeDate && typeof sleep.start === 'string' && typeof sleep.end === 'string') {
+                monthlyWakePeriods.set(wakeDate, sleep);
+            }
             const hasScore = sleep && sleep.sleep_score !== null &&
                 sleep.sleep_score !== undefined && sleep.sleep_score !== '';
             const score = hasScore ? Number(sleep.sleep_score) : NaN;
-            const phaseDate = getSleepScorePhaseDate(sleep);
             if (phaseDate && hasScore && Number.isFinite(score) && score >= 0 && score <= 100) {
                 monthlySleepScores.set(phaseDate, score);
             }
@@ -437,6 +424,8 @@ async function loadMonthlyCalendarEvents() {
         monthlyStressDates,
         monthlyStressDailyData,
         monthlySleepScores,
+        monthlySleepPeriods,
+        monthlyWakePeriods,
         monthlyCalendarEvents,
         {
             dates: monthlyStressTrendDates,
@@ -475,6 +464,8 @@ function renderMonthlyStressData() {
         monthlyStressDates,
         monthlyStressDailyData,
         monthlySleepScores,
+        monthlySleepPeriods,
+        monthlyWakePeriods,
         monthlyCalendarEvents
     );
 }
@@ -715,13 +706,7 @@ function renderMonthlyStressZoneChart(dates, dailyData) {
     });
 }
 
-const MONTHLY_PHASES = [
-    { key: 'sleep', label: 'Sleep', start: 22.25, end: 6.25, expectedMinutes: 480 },
-    { key: 'meditation', label: 'Meditation', start: 6.5, end: 8, expectedMinutes: 90 },
-    { key: 'morning', label: 'Morning', start: 8, end: 12, expectedMinutes: 240 },
-    { key: 'afternoon', label: 'Afternoon', start: 12, end: 16, expectedMinutes: 240 },
-    { key: 'evening', label: 'Evening', start: 16, end: 22, expectedMinutes: 360 },
-];
+const MONTHLY_PHASES = MonthlyStressPhases.BASE_PHASES;
 
 function formatPhaseTime(hour) {
     const totalMinutes = Math.round(hour * 60);
@@ -731,23 +716,8 @@ function formatPhaseTime(hour) {
 }
 
 function getPhaseTimeSpan(phase) {
-    const nextDay = phase.end <= phase.start ? ' (next day)' : '';
+    const nextDay = phase.end >= 24 || phase.end <= phase.start ? ' (next day)' : '';
     return `${formatPhaseTime(phase.start)}–${formatPhaseTime(phase.end)}${nextDay}`;
-}
-
-function getSleepScorePhaseDate(sleep) {
-    if (!sleep || typeof sleep.start !== 'string') return null;
-
-    const sleepStart = new Date(sleep.start);
-    if (Number.isNaN(sleepStart.getTime())) return null;
-
-    const sleepPhase = MONTHLY_PHASES.find(phase => phase.key === 'sleep');
-    const startHour = sleepStart.getHours() + sleepStart.getMinutes() / 60;
-    const phaseDate = new Date(sleepStart);
-    if (startHour < sleepPhase.end) {
-        phaseDate.setDate(phaseDate.getDate() - 1);
-    }
-    return formatDate(phaseDate);
 }
 
 function getSleepScoreCategory(score) {
@@ -755,42 +725,6 @@ function getSleepScoreCategory(score) {
     if (score >= 80) return 'good';
     if (score >= 60) return 'fair';
     return 'poor';
-}
-
-function collectPhaseValues(records, nextRecords, phase) {
-    const values = [];
-
-    function collect(source, predicate) {
-        if (!Array.isArray(source)) return;
-        source.forEach(record => {
-            if (!record || !Array.isArray(record.readings)) return;
-            record.readings.forEach(reading => {
-                if (reading.value === null || reading.value === undefined) return;
-                const hour = stressReadingHour(reading.time);
-                const value = Number(reading.value);
-                if (hour === null || !predicate(hour) ||
-                    !Number.isFinite(value) || value < 0 || value > 100) return;
-                values.push(value);
-            });
-        });
-    }
-
-    if (phase.key === 'sleep') {
-        collect(records, hour => hour >= phase.start && hour < 24);
-        collect(nextRecords, hour => hour >= 0 && hour < phase.end);
-    } else {
-        collect(records, hour => hour >= phase.start && hour < phase.end);
-    }
-
-    if (values.length < 3) return null;
-
-    const estimatedMinutes = values.length * 5;
-
-    return {
-        average: Math.round((values.reduce((sum, value) => sum + value, 0) / values.length) * 10) / 10,
-        coverage: Math.min(100, Math.round((estimatedMinutes / phase.expectedMinutes) * 100)),
-        readings: values.length,
-    };
 }
 
 function getPhaseHeatmapColor(value) {
@@ -1205,6 +1139,8 @@ function renderMonthlyPhaseHeatmap(
     dates,
     dailyData,
     sleepScores,
+    sleepPeriods,
+    wakePeriods,
     events = [],
     trendHistory = { dates, dailyData }
 ) {
@@ -1212,6 +1148,14 @@ function renderMonthlyPhaseHeatmap(
     const summary = document.getElementById('monthly-phase-summary');
     const phaseSeries = new Map();
     const phaseCells = new Map();
+    const dailyPhasesByDate = new Map(dates.map(date => [
+        date,
+        MonthlyStressPhases.createDailyPhases(
+            date,
+            sleepPeriods.get(date),
+            wakePeriods.get(date)
+        ),
+    ]));
     heatmap.replaceChildren();
     summary.replaceChildren();
 
@@ -1244,7 +1188,12 @@ function renderMonthlyPhaseHeatmap(
 
         const observedValues = dates.map((date, dateIndex) => {
             const nextRecords = dailyData[dateIndex + 1];
-            return collectPhaseValues(dailyData[dateIndex], nextRecords, phase);
+            const dailyPhase = dailyPhasesByDate.get(date).find(item => item.key === phase.key);
+            return MonthlyStressPhases.collectPhaseValues(
+                dailyData[dateIndex],
+                nextRecords,
+                dailyPhase
+            );
         });
         const rowValues = observedValues;
         phaseSeries.set(phase.key, rowValues);
@@ -1255,23 +1204,28 @@ function renderMonthlyPhaseHeatmap(
             const cell = document.createElement('div');
             cell.className = 'phase-cell';
             cell.setAttribute('role', 'gridcell');
+            const dailyPhase = dailyPhasesByDate.get(date).find(item => item.key === phase.key);
+            const phaseTimeSpan = getPhaseTimeSpan(dailyPhase);
 
             if (result) {
                 cell.style.backgroundColor = getPhaseHeatmapColor(result.average);
                 cell.textContent = Math.round(result.average);
                 cell.title =
-                    `${date} · ${phase.label}\n` +
+                    `${date} · ${phase.label} (${phaseTimeSpan})\n` +
                     `Average stress: ${result.average}/100\n` +
                     `Measured data coverage: ${result.coverage}% · ${result.readings} readings`;
                 cell.setAttribute(
                     'aria-label',
-                    `${date}, ${phase.label}, average stress ${result.average}, ` +
+                    `${date}, ${phase.label}, ${phaseTimeSpan}, average stress ${result.average}, ` +
                     `measured data coverage ${result.coverage} percent`
                 );
             } else {
                 cell.classList.add('is-empty');
-                cell.title = `${date} · ${phase.label}\nNo complete phase data`;
-                cell.setAttribute('aria-label', `${date}, ${phase.label}, no complete phase data`);
+                cell.title = `${date} · ${phase.label} (${phaseTimeSpan})\nNo complete phase data`;
+                cell.setAttribute(
+                    'aria-label',
+                    `${date}, ${phase.label}, ${phaseTimeSpan}, no complete phase data`
+                );
             }
             rowCells.push(cell);
             heatmap.appendChild(cell);
