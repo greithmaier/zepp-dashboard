@@ -1264,7 +1264,7 @@ function renderMonthlyPhaseHeatmap(
         trendPhaseSeries.set(
             phase.key,
             trendHistory.dates.map((date, index) =>
-                collectPhaseValues(
+                MonthlyStressPhases.collectPhaseValues(
                     trendHistory.dailyData[index],
                     trendHistory.dailyData[index + 1],
                     phase
